@@ -13,7 +13,7 @@ namespace SortaKinda.Configuration;
 /// Primary configuration file that is shared across all characters for controlling general sorting behavior.
 /// </summary>
 public class SystemConfiguration {
-	public int Version = 3;
+	public int Version = 4;
 
 	public bool SortOnItemAdded = true;
 	public bool SortOnItemRemoved = true;

@@ -3,13 +3,17 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
 using System.Numerics;
+using System.Text.RegularExpressions;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface;
 using Dalamud.Interface.Utility;
 using Dalamud.Interface.Utility.Raii;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Game;
+using Lumina.Excel.Sheets;
+using Lumina.Text.ReadOnly;
 using SortaKinda.Configuration;
+using SortaKinda.FilterRules;
 using SortaKinda.Windows.UiParts;
 
 namespace SortaKinda.Classes;
@@ -121,6 +125,7 @@ public static unsafe class InventoryRenderer {
 			Vector2.One,
 			new Vector4(1.0f, 1.0f, 1.0f, options.IconAlpha)
 		);
+		DrawItemContextMenu(inventory, slot, inventoryItem);
 
 		var slotSet = GetSettingsForSlot(inventory, slot);
 		var outlineColor = GetOutlineColor(options.OutlineColor, slotSet);
@@ -149,6 +154,93 @@ public static unsafe class InventoryRenderer {
 		}
 
 		ImGui.SetCursorPos(startPosition + iconSize + iconInnerPadding * 2.0f);
+	}
+
+	private static void DrawItemContextMenu(InventoryType inventory, int slot, InventoryItem* inventoryItem) {
+		if (inventoryItem->ItemId is 0) return;
+
+		using var popup = ImRaii.ContextPopup($"ItemContext_{inventory}_{slot}");
+		if (!popup) return;
+
+		var itemId = inventoryItem->ItemId;
+		var itemName = inventoryItem->Name;
+		var itemUiCategoryId = inventoryItem->UiCategory.RowId;
+		var itemUiCategoryName = IDataManager.Get().GetExcelSheet<ItemUICategory>().GetRow(itemUiCategoryId).Name;
+
+		ImGui.Text(itemName);
+		ImGui.TextDisabled($"Item ID: {itemId}");
+		ImGui.TextDisabled($"UI Category: {itemUiCategoryName}");
+		ImGui.Separator();
+
+		DrawItemFilterActions(itemId, itemName, itemUiCategoryId, itemUiCategoryName);
+	}
+
+	private static void DrawItemFilterActions(uint itemId, string itemName, uint itemUiCategoryId, ReadOnlySeString itemUiCategoryName) {
+		var exactNamePattern = $"^{Regex.Escape(itemName)}$";
+
+		DrawAddFilterMenu("Item ID", "This item ID is already in the rule set.",
+			ruleSet => ruleSet.FilterRules
+			                  .OfType<ItemIdFilter>()
+			                  .Any(filter => filter.ItemIds.Contains(itemId) || filter.ItemId is not 0 && filter.ItemId == itemId),
+
+			ruleSet => GetOrCreateFilter<ItemIdFilter>(ruleSet).ItemIds.Add(itemId)
+		);
+
+		DrawAddFilterMenu("Item Name", "This item name is already in the rule set.",
+			ruleSet => ruleSet.FilterRules
+			                  .OfType<NameFilter>()
+			                  .Any(filter => filter.Names.Contains(exactNamePattern)),
+
+			ruleSet => GetOrCreateFilter<NameFilter>(ruleSet).Names.Add(exactNamePattern)
+		);
+
+		DrawAddFilterMenu("UI Category", $"The {itemUiCategoryName} category is already in the rule set.",
+			ruleSet => ruleSet.FilterRules
+			                  .OfType<ItemUiCategoryFilter>()
+			                  .Any(filter => filter.ItemUiCategories.Contains(itemUiCategoryId)),
+
+			ruleSet => GetOrCreateFilter<ItemUiCategoryFilter>(ruleSet).ItemUiCategories.Add(itemUiCategoryId)
+		);
+	}
+
+	private static T GetOrCreateFilter<T>(RuleSet ruleSet) where T : FilteringRuleBase, new() {
+		if (ruleSet.FilterRules.OfType<T>().FirstOrDefault() is { } filter) return filter;
+
+		filter = new T();
+		ruleSet.FilterRules.Add(filter);
+		return filter;
+	}
+
+	private static void DrawAddFilterMenu(string filterName, string duplicateTooltip, Func<RuleSet, bool> isDuplicate, Action<RuleSet> addFilter) {
+		using var menu = ImRaii.Menu($"Add {filterName} Filter to Rule Set");
+		if (!menu) return;
+
+		if (System.SystemConfiguration is { } config) {
+			var ruleSets = config.RuleSets
+			                     .Where(ruleSet => ruleSet.RuleSetId != SlotSet.IgnoreSlotsId)
+			                     .OrderBy(ruleSet => ruleSet.Name, StringComparer.OrdinalIgnoreCase);
+
+			foreach (var (index, ruleSet) in ruleSets.Index()) {
+				using var id = ImRaii.PushId(index);
+				var alreadyConfigured = isDuplicate(ruleSet);
+
+				using (ImRaii.Disabled(alreadyConfigured)) {
+					if (ImGui.MenuItem(ruleSet.Name)) {
+						addFilter(ruleSet);
+						config.Save();
+						ImGui.CloseCurrentPopup();
+					}
+				}
+
+				if (alreadyConfigured && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled)) {
+					ImGui.SetTooltip(duplicateTooltip);
+				}
+			}
+
+			if (config.RuleSets.All(ruleSet => ruleSet.RuleSetId == SlotSet.IgnoreSlotsId)) {
+				ImGui.TextDisabled("No Rule Sets Available");
+			}
+		}
 	}
 
 	/// <summary>
