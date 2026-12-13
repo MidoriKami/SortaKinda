@@ -245,7 +245,14 @@ public static unsafe class InventoryRenderer {
 				var alreadyConfigured = isDuplicate(ruleSet);
 
 				using (ImRaii.Disabled(alreadyConfigured)) {
-					if (ImGui.MenuItem(ruleSet.Name)) {
+					var selected = ImGui.MenuItem($"     {ruleSet.Name}");
+					var itemMin = ImGui.GetItemRectMin();
+					var itemMax = ImGui.GetItemRectMax();
+					var colorSquareSize = ImGui.GetTextLineHeight() * 0.6f;
+					var colorSquarePosition = itemMin + new Vector2(ImGui.GetStyle().FramePadding.X, (itemMax.Y - itemMin.Y - colorSquareSize) / 2.0f);
+					ImGui.GetWindowDrawList().AddRectFilled(colorSquarePosition, colorSquarePosition + new Vector2(colorSquareSize), ImGui.GetColorU32(ruleSet.Color));
+
+					if (selected) {
 						addFilter(ruleSet);
 						config.Save();
 						ImGui.CloseCurrentPopup();
