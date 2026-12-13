@@ -12,6 +12,20 @@ namespace SortaKinda.Configuration;
 /// </summary>
 public class CharacterConfiguration {
 	public Dictionary<InventoryType, InventoryConfig> Inventories = [];
+	public Dictionary<ulong, Dictionary<InventoryType, InventoryConfig>> RetainerInventories = [];
+
+	public Dictionary<InventoryType, InventoryConfig>? GetInventories(InventoryType inventory, bool createRetainerConfig = false) {
+		if (!inventory.IsRetainerInventory) return Inventories;
+
+		var retainerId = inventory.ActiveRetainerId;
+		if (retainerId is 0) return null;
+		if (RetainerInventories.TryGetValue(retainerId, out var inventories)) return inventories;
+		if (!createRetainerConfig) return null;
+
+		inventories = [];
+		RetainerInventories[retainerId] = inventories;
+		return inventories;
+	}
 
 	public static CharacterConfiguration Load()
 		=> Config.LoadCharacterConfig<CharacterConfiguration>("Character.config.json");
@@ -31,7 +45,12 @@ public class CharacterConfiguration {
 	/// <returns>True if a resave is required.</returns>
 	public bool PurgeInvalidSlotSets() {
 		var anyPurged = false;
-		foreach (var (_, inventoryConfig) in Inventories) {
+
+		var configurations =
+			Inventories.Values.Concat(
+				RetainerInventories.Values.SelectMany(inventories => inventories.Values));
+
+		foreach (var inventoryConfig in configurations) {
 			var numRemoved = inventoryConfig.SlotSets
 			    .RemoveAll(set => set.RuleSetId == Guid.Empty || System.SystemConfiguration.RuleSets
 			        .All(systemSet => systemSet.RuleSetId != set.RuleSetId));

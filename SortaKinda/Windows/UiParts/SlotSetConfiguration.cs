@@ -1,4 +1,5 @@
-﻿using System.Drawing;
+﻿using System;
+using System.Drawing;
 using System.Linq;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
@@ -18,6 +19,7 @@ namespace SortaKinda.Windows.UiParts;
 public static class SlotSetConfiguration {
 	internal static SlotSet? EditingSlotSet;
 	internal static bool EditModeEnabled;
+	private static ulong activeRetainerId;
 
 	/// <summary>
 	/// Draws Inventory and Set Configuration.
@@ -46,12 +48,24 @@ public static class SlotSetConfiguration {
 			System.SystemConfiguration.Save(false);
 
 			EditingSlotSet = null;
+			EditModeEnabled = false;
+		}
+
+		var selectedRetainerId = ConfigWindow.SelectedInventory.ActiveRetainerId;
+		if (activeRetainerId != selectedRetainerId) {
+			activeRetainerId = selectedRetainerId;
+			EditingSlotSet = null;
+			EditModeEnabled = false;
 		}
 
 		ImGuiHelpers.ScaledDummy(15.0f);
 
 		ImGui.SetCursorPosX(ImGui.GetCursorPosX() + 1.0f * ImGuiHelpers.GlobalScale);
-		InventoryRenderer.DrawInventory(ConfigWindow.SelectedInventory);
+		var footerHeight = ConfigWindow.SelectedInventory.IsRetainerInventory
+			? ImGui.GetStyle().ItemSpacing.Y + ImGui.GetTextLineHeight() + 10.0f * ImGuiHelpers.GlobalScale
+			: 0.0f;
+		InventoryRenderer.DrawInventory(ConfigWindow.SelectedInventory, footerHeight);
+		DrawRetainerPageInfo();
 	}
 
 	/// <summary>
@@ -75,9 +89,18 @@ public static class SlotSetConfiguration {
 		if (!child) return;
 
 		if (System.CharacterConfiguration is not { } config) return;
+		if (ConfigWindow.SelectedInventory.IsRetainerInventory && !ConfigWindow.SelectedInventory.IsAvailable) {
+			ImWidget.TextCenteredMultiline(KnownColor.Orange.Vector(), "Open a retainer inventory", "to configure its slot sets.");
+			return;
+		}
+
+		if (config.GetInventories(ConfigWindow.SelectedInventory, true) is not { } inventories) {
+			ImWidget.TextCenteredMultiline(KnownColor.Orange.Vector(), "Open a retainer inventory", "to configure its slot sets.");
+			return;
+		}
 
 		// If we don't have a config for this inventory yet, make one
-		if (config.Inventories.TryAdd(ConfigWindow.SelectedInventory, new InventoryConfig())) {
+		if (inventories.TryAdd(ConfigWindow.SelectedInventory, new InventoryConfig())) {
 			config.Save();
 		}
 
@@ -141,7 +164,11 @@ public static class SlotSetConfiguration {
 			return;
 		}
 
-		foreach (var (index, ruleSet) in System.SystemConfiguration.RuleSets.OrderBy(entry => entry.Name).Index()) {
+		var ruleSets =
+			System.SystemConfiguration.RuleSets
+			      .OrderBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase);
+
+		foreach (var (index, ruleSet) in ruleSets.Index()) {
 			using var id = ImRaii.PushId(index);
 
 			if (ImWidget.DrawColoredSelectable(ruleSet.Color, ruleSet.Name)) {
@@ -201,7 +228,7 @@ public static class SlotSetConfiguration {
 		ImGui.SetCursorPosY(ImGui.GetContentRegionMax().Y - 24.0f * ImGuiHelpers.GlobalScale - ImGui.GetStyle().ItemSpacing.Y);
 		using (ImRaii.Disabled(!IKeyState.Get().DeleteKeybindPressed)) {
 			if (ImGui.Button("Delete", new Vector2(ImGui.GetContentRegionAvail().X, 24.0f * ImGuiHelpers.GlobalScale))) {
-				config.Inventories[ConfigWindow.SelectedInventory].SlotSets.Remove(EditingSlotSet);
+				config.GetInventories(ConfigWindow.SelectedInventory)?[ConfigWindow.SelectedInventory].SlotSets.Remove(EditingSlotSet);
 				EditingSlotSet = null;
 				config.Save();
 			}
@@ -260,8 +287,9 @@ public static class SlotSetConfiguration {
 	/// </summary>
 	private static void DrawSlotSetSelectionCombo() {
 		if (System.CharacterConfiguration is not { } config) return;
+		if (config.GetInventories(ConfigWindow.SelectedInventory) is not { } inventories) return;
 
-		var inventoryConfig = config.Inventories[ConfigWindow.SelectedInventory];
+		var inventoryConfig = inventories[ConfigWindow.SelectedInventory];
 		var slotSets = inventoryConfig.SlotSets;
 
 		using var combo = ImRaii.Combo("##SlotSetsCombo", EditingSlotSet?.RuleSet.Name ?? "Select a Slot Set to Edit", ImGuiComboFlags.HeightLarge);
@@ -283,11 +311,45 @@ public static class SlotSetConfiguration {
 	}
 
 	/// <summary>
+	/// Draws an info bubble with a tooltip explaining why retainers are 25 slots instead of 35.
+	/// </summary>
+	private static void DrawRetainerPageInfo() {
+		if (!ConfigWindow.SelectedInventory.IsRetainerInventory) return;
+
+		var infoIcon = FontAwesomeIcon.InfoCircle.ToIconString();
+		float iconWidth;
+		using (SortaKinda.PluginInterface.UiBuilder.IconFontFixedWidthHandle.Push()) {
+			iconWidth = ImGui.CalcTextSize(infoIcon).X;
+		}
+
+		const string label = "Why 25 slots?";
+		var contentWidth = iconWidth + ImGui.GetStyle().ItemSpacing.X + ImGui.CalcTextSize(label).X;
+		ImGui.SetCursorPosX((ImGui.GetWindowWidth() - contentWidth) * 0.5f);
+
+		using (SortaKinda.PluginInterface.UiBuilder.IconFontFixedWidthHandle.Push()) {
+			ImGui.Text(infoIcon);
+		}
+		var isInfoHovered = ImGui.IsItemHovered();
+
+		ImGui.SameLine();
+		ImGui.TextDisabled(label);
+
+		if (isInfoHovered || ImGui.IsItemHovered()) {
+			using (ImRaii.Tooltip())
+			using (ImRaii.TextWrapPos(ImGui.GetFontSize() * 36.0f)) {
+				ImGui.Text("Retainer storage is organized into seven pages of 25 slots (175 total). " +
+				           "SortaKinda keeps those page boundaries so configured slots match the retainer inventory");
+			}
+		}
+	}
+
+	/// <summary>
 	/// Adds a new slot set, clears editing set, and saves new set.
 	/// </summary>
 	private static void AddNewSlotSet(RuleSet selectedRuleSet) {
 		if (System.CharacterConfiguration is not { } config) return;
-		var inventoryConfig = config.Inventories[ConfigWindow.SelectedInventory];
+		if (config.GetInventories(ConfigWindow.SelectedInventory) is not { } inventories) return;
+		var inventoryConfig = inventories[ConfigWindow.SelectedInventory];
 
 		var newSlotSet = new SlotSet {
 			InventoryType = ConfigWindow.SelectedInventory,

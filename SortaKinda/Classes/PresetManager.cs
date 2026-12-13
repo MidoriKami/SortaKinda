@@ -155,17 +155,25 @@ public static class PresetManager {
 			return 0;
 		}
 
+		var restoredInventoryCount = 0;
 		foreach (var (inventoryType, slotSets) in migratedSlotSets) {
-			if (!characterConfiguration.Inventories.TryGetValue(inventoryType, out var inventoryConfig)) {
+			var inventories = characterConfiguration.GetInventories(inventoryType, true);
+			if (inventories is null) continue;
+
+			if (!inventories.TryGetValue(inventoryType, out var inventoryConfig)) {
 				inventoryConfig = new InventoryConfig();
-				characterConfiguration.Inventories[inventoryType] = inventoryConfig;
+				inventories[inventoryType] = inventoryConfig;
 			}
 
 			inventoryConfig.SlotSets = slotSets;
+			restoredInventoryCount++;
 		}
 
-		characterConfiguration.Save();
-		return migratedSlotSets.Count;
+		if (restoredInventoryCount is not 0) {
+			characterConfiguration.Save();
+		}
+
+		return restoredInventoryCount;
 	}
 
 	/// <summary>
@@ -188,8 +196,9 @@ public static class PresetManager {
 	}
 
 	private static PresetContainer CreatePresetContainer(IEnumerable<RuleSet> ruleSets) => new() {
-		RuleSets = ruleSets
-			.Where(ruleSet => ruleSet.RuleSetId != SlotSet.IgnoreSlotsId)
-			.ToList(),
+		RuleSets = [
+			.. ruleSets
+				.Where(ruleSet => ruleSet.RuleSetId != SlotSet.IgnoreSlotsId),
+		],
 	};
 }

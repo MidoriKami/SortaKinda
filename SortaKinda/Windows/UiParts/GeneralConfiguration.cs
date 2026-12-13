@@ -26,12 +26,6 @@ public static class GeneralConfiguration {
 		configChanged |= ImGui.Checkbox("Sort on Config Changed", ref config.SortOnConfigChange);
 
 		ImGuiHelpers.ScaledDummy(10.0f);
-		ImGui.Text("Advanced");
-		ImGui.Separator();
-
-		configChanged |= ImGui.Checkbox("Enable Advanced Logging", ref config.EnableSortLogging);
-
-		ImGuiHelpers.ScaledDummy(10.0f);
 		ImGui.Text("Unassigned Slot Ordering");
 		ImGui.Separator();
 

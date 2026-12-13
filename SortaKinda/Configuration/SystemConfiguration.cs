@@ -26,8 +26,6 @@ public class SystemConfiguration {
 	public bool SortOnLogin = true;
 	public bool SortOnConfigChange = true;
 
-	public bool EnableSortLogging = false;
-
 	public bool EnableUnassignedOrdering = false;
 	public OrderingRuleBase UnassignedSlotOrdering = new AlphabeticalOrdering();
 

@@ -11,7 +11,6 @@ using Dalamud.Interface.Utility.Raii;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using Lumina.Excel.Sheets;
-using Lumina.Text.ReadOnly;
 using SortaKinda.Configuration;
 using SortaKinda.FilterRules;
 using SortaKinda.Windows.UiParts;
@@ -27,15 +26,26 @@ public static unsafe class InventoryRenderer {
 	private static Vector2 clickEnd = Vector2.Zero;
 	private static readonly List<int> PaintedSlots = [];
 
+	private const string ItemContextPopupId = "InventoryItemContext";
+	private static ItemContextData? selectedItemContext;
+
 	/// <summary>
 	/// Draws an entire inventory.
 	/// </summary>
-	/// <param name="inventory"></param>
-	public static void DrawInventory(InventoryType inventory) {
+	public static void DrawInventory(InventoryType inventory, float reservedHeight = 0.0f) {
 		using var group = ImRaii.Group();
 
-		using var inventoryChild = ImRaii.Child("Inventory", ImGui.GetContentRegionAvail());
+		// Create footer for retainer notes.
+		var childSize = ImGui.GetContentRegionAvail();
+		childSize.Y -= reservedHeight;
+		using var inventoryChild = ImRaii.Child("Inventory", childSize);
 		if (!inventoryChild) return;
+
+		// Retainer inventories can only be configured when at a retainer.
+		if (!inventory.IsAvailable) {
+			ImWidget.TextCenteredMultiline(KnownColor.Orange.Vector(), "Open the selected inventory", "to configure its slots.");
+			return;
+		}
 
 		var drawOptions = new DrawOptions();
 
@@ -51,6 +61,8 @@ public static unsafe class InventoryRenderer {
 
 			DrawInventorySlot(inventory, index, drawOptions);
 		}
+
+		DrawItemContextMenu();
 	}
 
 	/// <summary>
@@ -62,9 +74,9 @@ public static unsafe class InventoryRenderer {
 
 		switch (paintingState) {
 			case PaintingState.Waiting: {
-				if (ImGui.IsWindowHovered() && ImGui.IsMouseDragging(ImGuiMouseButton.Left)) {
-					clickStart = ImGui.GetMousePos();
-					clickEnd = clickStart;
+				if (ImGui.IsWindowHovered(ImGuiHoveredFlags.AllowWhenBlockedByActiveItem) && ImGui.IsMouseDragging(ImGuiMouseButton.Left)) {
+					clickEnd = ImGui.GetMousePos();
+					clickStart = clickEnd - ImGui.GetMouseDragDelta(ImGuiMouseButton.Left);
 					paintingState = PaintingState.Started;
 				}
 				break;
@@ -72,9 +84,11 @@ public static unsafe class InventoryRenderer {
 
 			case PaintingState.Started: {
 				clickEnd = ImGui.GetMousePos();
+				var selectionMin = Vector2.Min(clickStart, clickEnd);
+				var selectionMax = Vector2.Max(clickStart, clickEnd);
 				ImGui.GetWindowDrawList().AddRect(
-					clickStart,
-					clickEnd,
+					selectionMin,
+					selectionMax,
 					ImGui.GetColorU32(slotSet.RuleSet.Color),
 					4.0f,
 					2.0f
@@ -106,7 +120,6 @@ public static unsafe class InventoryRenderer {
 		using var group = ImRaii.Group();
 
 		var inventoryItem = inventory.GetItem(slot);
-		if (inventoryItem is null) return;
 
 		const float borderPadding = 2.0f;
 		var itemSpacing = ImGui.GetStyle().ItemSpacing.X;
@@ -118,22 +131,35 @@ public static unsafe class InventoryRenderer {
 		var windowPosition = ImGui.GetWindowPos();
 
 		ImGui.SetCursorPos(startPosition + iconInnerPadding);
-		ImGui.Image(ITextureProvider.Get().GetFromGameIcon(
-			inventoryItem->IconId).GetWrapOrEmpty().Handle,
-			iconSize,
-			Vector2.Zero,
-			Vector2.One,
-			new Vector4(1.0f, 1.0f, 1.0f, options.IconAlpha)
-		);
-		DrawItemContextMenu(inventory, slot, inventoryItem);
+		if (inventoryItem is not null) {
+			ImGui.Image(ITextureProvider.Get().GetFromGameIcon(
+				inventoryItem->IconId).GetWrapOrEmpty().Handle,
+				iconSize,
+				Vector2.Zero,
+				Vector2.One,
+				new Vector4(1.0f, 1.0f, 1.0f, options.IconAlpha)
+			);
+		}
+
+		ImGui.SetCursorPos(startPosition);
+		ImGui.InvisibleButton($"InventorySlot_{inventory}_{slot}", iconSize + iconInnerPadding * 2.0f);
+		if (inventoryItem is not null && inventoryItem->ItemId is not 0 && ImGui.IsItemClicked(ImGuiMouseButton.Right)) {
+			var categoryId = inventoryItem->UiCategory.RowId;
+			selectedItemContext = new ItemContextData(
+				inventoryItem->ItemId,
+				inventoryItem->Name,
+				categoryId,
+				IDataManager.Get().GetExcelSheet<ItemUICategory>().GetRow(categoryId).Name
+			);
+			ImGui.OpenPopup(ItemContextPopupId);
+		}
 
 		var slotSet = GetSettingsForSlot(inventory, slot);
 		var outlineColor = GetOutlineColor(options.OutlineColor, slotSet);
 		var slotIndex = slotSet?.SlotIndexes.IndexOf(slot);
 
-		DrawTooltip(slotSet);
-
 		ProcessPainting(slot, slotSet);
+		DrawTooltip(slotSet, inventoryItem);
 
 		ImGui.GetWindowDrawList().AddRect(
 			windowPosition + startPosition,
@@ -156,34 +182,28 @@ public static unsafe class InventoryRenderer {
 		ImGui.SetCursorPos(startPosition + iconSize + iconInnerPadding * 2.0f);
 	}
 
-	private static void DrawItemContextMenu(InventoryType inventory, int slot, InventoryItem* inventoryItem) {
-		if (inventoryItem->ItemId is 0) return;
+	private static void DrawItemContextMenu() {
+		using var popup = ImRaii.Popup(ItemContextPopupId);
+		if (!popup) {
+			selectedItemContext = null;
+			return;
+		}
 
-		using var popup = ImRaii.ContextPopup($"ItemContext_{inventory}_{slot}");
-		if (!popup) return;
+		if (selectedItemContext is not { } itemContext) return;
 
-		var itemId = inventoryItem->ItemId;
-		var itemName = inventoryItem->Name;
-		var itemUiCategoryId = inventoryItem->UiCategory.RowId;
-		var itemUiCategoryName = IDataManager.Get().GetExcelSheet<ItemUICategory>().GetRow(itemUiCategoryId).Name;
-
-		ImGui.Text(itemName);
-		ImGui.TextDisabled($"Item ID: {itemId}");
-		ImGui.TextDisabled($"UI Category: {itemUiCategoryName}");
+		ImGui.Text(itemContext.ItemName);
+		ImGui.TextDisabled($"Item ID: {itemContext.ItemId}");
+		ImGui.TextDisabled($"UI Category: {itemContext.ItemUiCategoryName}");
 		ImGui.Separator();
 
-		DrawItemFilterActions(itemId, itemName, itemUiCategoryId, itemUiCategoryName);
-	}
-
-	private static void DrawItemFilterActions(uint itemId, string itemName, uint itemUiCategoryId, ReadOnlySeString itemUiCategoryName) {
-		var exactNamePattern = $"^{Regex.Escape(itemName)}$";
+		var exactNamePattern = $"^{Regex.Escape(itemContext.ItemName)}$";
 
 		DrawAddFilterMenu("Item ID", "This item ID is already in the rule set.",
 			ruleSet => ruleSet.FilterRules
 			                  .OfType<ItemIdFilter>()
-			                  .Any(filter => filter.ItemIds.Contains(itemId) || filter.ItemId is not 0 && filter.ItemId == itemId),
+			                  .Any(filter => filter.ItemIds.Contains(itemContext.ItemId) || filter.ItemId is not 0 && filter.ItemId == itemContext.ItemId),
 
-			ruleSet => GetOrCreateFilter<ItemIdFilter>(ruleSet).ItemIds.Add(itemId)
+			ruleSet => GetOrCreateFilter<ItemIdFilter>(ruleSet).ItemIds.Add(itemContext.ItemId)
 		);
 
 		DrawAddFilterMenu("Item Name", "This item name is already in the rule set.",
@@ -194,12 +214,12 @@ public static unsafe class InventoryRenderer {
 			ruleSet => GetOrCreateFilter<NameFilter>(ruleSet).Names.Add(exactNamePattern)
 		);
 
-		DrawAddFilterMenu("UI Category", $"The {itemUiCategoryName} category is already in the rule set.",
+		DrawAddFilterMenu("UI Category", $"The {itemContext.ItemUiCategoryId} category is already in the rule set.",
 			ruleSet => ruleSet.FilterRules
 			                  .OfType<ItemUiCategoryFilter>()
-			                  .Any(filter => filter.ItemUiCategories.Contains(itemUiCategoryId)),
+			                  .Any(filter => filter.ItemUiCategories.Contains(itemContext.ItemUiCategoryId)),
 
-			ruleSet => GetOrCreateFilter<ItemUiCategoryFilter>(ruleSet).ItemUiCategories.Add(itemUiCategoryId)
+			ruleSet => GetOrCreateFilter<ItemUiCategoryFilter>(ruleSet).ItemUiCategories.Add(itemContext.ItemUiCategoryId)
 		);
 	}
 
@@ -296,12 +316,25 @@ public static unsafe class InventoryRenderer {
 	/// <summary>
 	/// Draws a formatted tooltip to give a preview of what slot set is being applied to this slot.
 	/// </summary>
-	/// <param name="slotSet"></param>
-	private static void DrawTooltip(SlotSet? slotSet) {
-		if (!ImGui.IsItemHovered() || slotSet is null) return;
+	private static void DrawTooltip(SlotSet? slotSet, InventoryItem* inventoryItem) {
+		if (!ImGui.IsItemHovered()) return;
+		if ((inventoryItem is null || inventoryItem->ItemId is 0) && slotSet is null) return;
 
 		using var tooltipDisposable = ImRaii.Tooltip();
 		using var itemSpacing = ImRaii.PushStyle(ImGuiStyleVar.ItemSpacing, new Vector2(2.0f, 1.0f));
+
+		if (inventoryItem is not null && inventoryItem->ItemId is not 0) {
+			var categoryId = inventoryItem->UiCategory.RowId;
+			ImGui.Text(inventoryItem->Name);
+			ImGui.TextDisabled($"UI Category: {IDataManager.Get().GetExcelSheet<ItemUICategory>().GetRow(categoryId).Name}");
+			ImGui.TextDisabled($"Item ID: {inventoryItem->ItemId}");
+
+			if (slotSet is not null) {
+				ImGui.Separator();
+			}
+		}
+
+		if (slotSet is null) return;
 
 		using (ImRaii.PushColor(ImGuiCol.Text, slotSet.RuleSet.Color))
 		using (SortaKinda.PluginInterface.UiBuilder.IconFontFixedWidthHandle.Push()) {
@@ -340,12 +373,10 @@ public static unsafe class InventoryRenderer {
 	/// <summary>
 	/// Get the slot settings for this slot.
 	/// </summary>
-	/// <param name="inventory">Inventory containing settings</param>
-	/// <param name="slot"></param>
-	/// <returns></returns>
 	private static SlotSet? GetSettingsForSlot(InventoryType inventory, int slot) {
 		if (System.CharacterConfiguration is not {} characterConfiguration) return null;
-		if (!characterConfiguration.Inventories.TryGetValue(inventory, out var inventoryConfig)) return null;
+		if (characterConfiguration.GetInventories(inventory) is not { } inventories) return null;
+		if (!inventories.TryGetValue(inventory, out var inventoryConfig)) return null;
 
 		return inventoryConfig.SlotSets.FirstOrDefault(set => set.SlotIndexes.Contains(slot));
 	}
